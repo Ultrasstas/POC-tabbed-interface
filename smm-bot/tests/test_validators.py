@@ -1,6 +1,6 @@
 import pytest
 
-from bot.money import fmt_usd, parse_rate, usd_to_uah
+from bot.money import fmt_usd
 from bot.validators import normalize_post_url, normalize_username
 
 
@@ -46,7 +46,4 @@ def test_post_url_bad(raw):
 def test_money():
     assert fmt_usd(4500) == "$45.00"
     assert fmt_usd(210000) == "$2,100.00"
-    assert parse_rate("41,5") is not None and str(parse_rate("41,5")) == "41.5"
-    assert parse_rate("abc") is None and parse_rate("-1") is None and parse_rate("") is None
-    assert usd_to_uah(1000, parse_rate("41.5")) == 415
-    assert usd_to_uah(171, parse_rate("41.5")) == 71  # 70.965 rounded up
+    assert fmt_usd(171) == "$1.71"

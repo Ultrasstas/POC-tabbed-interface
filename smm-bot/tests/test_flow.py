@@ -23,6 +23,27 @@ CUSTOMER, ADMIN, STRANGER, TEAM_CHAT = 111, 900, 555, -1001
 BOT_ID = 42
 
 
+class FakeCryptoPay:
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.invoices: dict[int, dict] = {}
+
+    async def create_invoice(self, order_id, cents, description):
+        from bot.cryptopay import CryptoPayError
+        if self.fail:
+            raise CryptoPayError("createInvoice: test failure")
+        inv_id = 5000 + order_id
+        self.invoices[inv_id] = {"invoice_id": inv_id, "status": "active", "payload": str(order_id),
+                                 "amount": f"{cents / 100:.2f}", "bot_invoice_url": f"https://t.me/CryptoBot?start=IV{inv_id}"}
+        return self.invoices[inv_id]
+
+    async def get_invoices(self, ids):
+        return [self.invoices[i] for i in ids if i in self.invoices]
+
+    def pay(self, inv_id):
+        self.invoices[inv_id].update(status="paid", paid_amount="87.75", paid_asset="USDT")
+
+
 class FakeSession(BaseSession):
     def __init__(self):
         super().__init__()
@@ -53,9 +74,9 @@ class FakeSession(BaseSession):
     def texts(self, chat_id=None):
         return [c.text for c in self.calls if getattr(c, "text", None) and (chat_id is None or getattr(c, "chat_id", None) == chat_id)]
 
-    def last_markup(self):
+    def last_markup(self, chat_id=None):
         for c in reversed(self.calls):
-            if getattr(c, "reply_markup", None):
+            if getattr(c, "reply_markup", None) and (chat_id is None or getattr(c, "chat_id", None) == chat_id):
                 return c.reply_markup
         return None
 
@@ -65,12 +86,11 @@ async def env():
     db = await Database.connect(DSN)
     await db.pool.execute("DROP SCHEMA IF EXISTS smm CASCADE")
     await db.migrate()
-    await db.set_setting("card_details", "4441 1111 2222 3333")
-    await db.set_setting("uah_rate", "41.5")
     session = FakeSession()
     bot = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode="HTML"))
     cfg = Config("42:TEST", DSN, TEAM_CHAT, frozenset({ADMIN}), None, False)
-    dp = Dispatcher(storage=MemoryStorage(), cfg=cfg, db=db, cryptopay=None)
+    cp = FakeCryptoPay()
+    dp = Dispatcher(storage=MemoryStorage(), cfg=cfg, db=db, cryptopay=cp)
     routers = (client.router, team.router, team.admin, team.support)
     dp.include_routers(*routers)
     yield dp, bot, session, db
@@ -122,7 +142,7 @@ def find(markup, pattern):
     raise AssertionError(f"no button {pattern!r} in {list(buttons(markup))}")
 
 
-async def test_full_card_flow(env):
+async def test_full_crypto_flow(env):
     dp, bot, s, db = env
     await send(dp, bot, CUSTOMER, "/start")
     assert "Choose language" in s.texts()[-1]
@@ -153,28 +173,37 @@ async def test_full_card_flow(env):
 
     await press(dp, bot, CUSTOMER, "flow:confirm")
     order_id = await db.pool.fetchval("SELECT max(id) FROM smm.orders")
-    assert f"#{order_id}" in s.texts(CUSTOMER)[-1]
+    invoice_msg = s.texts(CUSTOMER)[-1]
+    assert f"#{order_id}" in invoice_msg and "$87.75" in invoice_msg and "автоматично" in invoice_msg
+    pay_btn = s.last_markup(CUSTOMER).inline_keyboard[0][0]
+    assert pay_btn.url.startswith("https://t.me/CryptoBot")
+    order = await db.order(order_id)
+    assert order["payment_method"] == "crypto" and order["crypto_invoice_id"] == 5000 + order_id
     assert any(f"Заказ #{order_id}" in x for x in s.texts(TEAM_CHAT))
+    assert not any("переказ" in x.lower() or "картк" in x.lower() for x in s.texts(CUSTOMER))
 
-    await press(dp, bot, CUSTOMER, f"pay:card:{order_id}")
-    instr = s.texts(CUSTOMER)[-1]
-    assert "4441 1111 2222 3333" in instr and "3 642" in instr  # 87.75 * 41.5 = 3641.6 -> 3642
+    # the watcher sees the payment and marks the order paid by itself
+    import asyncio
+    from bot.main import crypto_watcher
+    cp = dp["cryptopay"]
+    cp.pay(5000 + order_id)
+    task = asyncio.create_task(crypto_watcher(bot, dp["cfg"], db, cp, every=0.05))
+    for _ in range(40):
+        await asyncio.sleep(0.05)
+        if (await db.order(order_id))["status"] == "paid":
+            break
+    task.cancel()
+    assert (await db.order(order_id))["status"] == "paid"
+    assert "Оплату замовлення" in s.texts(CUSTOMER)[-1]
 
-    await send(dp, bot, CUSTOMER, "оплатив")
-    assert "скріншот" in s.texts()[-1]
-    await send(dp, bot, CUSTOMER, photo=True)
-    assert (await db.order(order_id))["status"] == "payment_review"
-    assert any(isinstance(c, CopyMessage) and c.chat_id == TEAM_CHAT for c in s.calls)
+    # a stranger can't press team buttons
+    await press(dp, bot, STRANGER, f"team:take:{order_id}", chat_id=TEAM_CHAT)
+    assert (await db.order(order_id))["status"] == "paid"
 
-    # a stranger can't confirm payment
-    await press(dp, bot, STRANGER, f"team:confirm_pay:{order_id}", chat_id=TEAM_CHAT)
-    assert (await db.order(order_id))["status"] == "payment_review"
-
-    for action, status in [("confirm_pay", "paid"), ("take", "in_progress"), ("done", "done")]:
+    for action, status in [("take", "in_progress"), ("done", "done")]:
         await press(dp, bot, ADMIN, f"team:{action}:{order_id}", chat_id=TEAM_CHAT)
         assert (await db.order(order_id))["status"] == status
-    customer_msgs = "\n".join(s.texts(CUSTOMER))
-    assert "Оплату замовлення" in customer_msgs and "виконано" in customer_msgs
+    assert "виконано" in s.texts(CUSTOMER)[-1]
 
     # pressing again is harmless
     await press(dp, bot, ADMIN, f"team:confirm_pay:{order_id}", chat_id=TEAM_CHAT)
@@ -197,9 +226,8 @@ async def test_cannot_pay_someone_elses_order(env):
     oid = await db.pool.fetchval("SELECT max(id) FROM smm.orders")
     n = len(s.calls)
     await send(dp, bot, STRANGER, "/start")
-    await press(dp, bot, STRANGER, f"pay:card:{oid}")
-    assert (await db.order(oid))["payment_method"] is None
-    assert not any("4441" in (getattr(c, "text", "") or "") for c in s.calls[n:])
+    await press(dp, bot, STRANGER, f"pay:crypto:{oid}")
+    assert not any("CryptoBot?start" in str(getattr(c, "reply_markup", "")) for c in s.calls[n:])
 
 
 async def test_support_relay(env):
@@ -217,13 +245,32 @@ async def test_support_relay(env):
 
 async def test_admin_commands(env):
     dp, bot, s, db = env
-    await send(dp, bot, STRANGER, "/setcard 1234")
-    assert await db.get_setting("card_details") == "4441 1111 2222 3333"
-    await send(dp, bot, ADMIN, "/setcard 5375 0000 0000 1111 Mono")
-    assert await db.get_setting("card_details") == "5375 0000 0000 1111 Mono"
-    await send(dp, bot, ADMIN, "/setrate 40")
-    assert await db.get_setting("uah_rate") == "40"
+    await send(dp, bot, STRANGER, "/settings")
+    assert not any("Настройки" in x for x in s.texts(STRANGER))
+    await send(dp, bot, ADMIN, "/settings")
+    assert "крипта" in s.texts(ADMIN)[-1] and "подключена" in s.texts(ADMIN)[-1]
+    await send(dp, bot, ADMIN, "/setcard 1234")
+    assert await db.get_setting("card_details") != "1234"
 
+
+async def test_invoice_failure_offers_retry(env):
+    dp, bot, s, db = env
+    dp["cryptopay"].fail = True
+    await send(dp, bot, CUSTOMER, "/start")
+    await press(dp, bot, CUSTOMER, "lang:ru")
+    await send(dp, bot, CUSTOMER, "/new")
+    await press(dp, bot, CUSTOMER, find(s.last_markup(), "^Подписчики$"))
+    await press(dp, bot, CUSTOMER, find(s.last_markup(), r"^100 "))
+    await press(dp, bot, CUSTOMER, "cart:checkout:0")
+    await send(dp, bot, CUSTOMER, "brand")
+    await press(dp, bot, CUSTOMER, "flow:confirm")
+    oid = await db.pool.fetchval("SELECT max(id) FROM smm.orders")
+    assert "Не получилось" in s.texts(CUSTOMER)[-1]
+    retry = find(s.last_markup(CUSTOMER), "Попробовать")
+    dp["cryptopay"].fail = False
+    await press(dp, bot, CUSTOMER, retry)
+    assert f"#{oid}" in s.texts(CUSTOMER)[-1]
+    assert (await db.order(oid))["crypto_invoice_id"] == 5000 + oid
 
 async def test_team_chat_migration(env):
     dp, bot, s, db = env

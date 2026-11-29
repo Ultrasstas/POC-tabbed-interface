@@ -38,7 +38,7 @@ class FlowCb(CallbackData, prefix="flow"):
 
 
 class PayCb(CallbackData, prefix="pay"):
-    method: str  # card | crypto
+    method: str  # crypto
     order_id: int
 
 
@@ -120,11 +120,10 @@ def confirm_kb(lang: str) -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def payment_kb(order_id: int, lang: str, crypto_enabled: bool) -> InlineKeyboardMarkup:
+def retry_kb(order_id: int, lang: str) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
-    b.button(text=t("btn_pay_card", lang), callback_data=PayCb(method="card", order_id=order_id))
-    if crypto_enabled:
-        b.button(text=t("btn_pay_crypto", lang), callback_data=PayCb(method="crypto", order_id=order_id))
+    b.button(text=t("btn_retry", lang), callback_data=PayCb(method="crypto", order_id=order_id))
+    b.button(text=t("btn_menu", lang), callback_data=MenuCb(action="home"))
     b.adjust(1)
     return b.as_markup()
 

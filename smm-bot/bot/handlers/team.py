@@ -11,7 +11,7 @@ from aiogram.types import CallbackQuery, Message
 
 from ..config import Config
 from ..db import ACTIVE_STATUSES, Database
-from ..money import fmt_usd, parse_rate
+from ..money import fmt_usd
 from ..notify import apply_team_chat_migration, notify_customer, refresh_team_card
 from ..ui import TEAM_STATUS, TeamCb
 
@@ -89,34 +89,6 @@ admin = Router(name="admin")
 admin.message.filter(F.chat.type == "private")
 
 
-@admin.message(Command("setcard"))
-async def cmd_setcard(message: Message, command: CommandObject, cfg: Config, db: Database) -> None:
-    if not is_admin(cfg, message.from_user.id):
-        return
-    if not command.args:
-        await message.answer("Использование: <code>/setcard 4441 1111 2222 3333, Monobank, Иван И.</code>")
-        return
-    await db.set_setting("card_details", command.args.strip()[:300])
-    await message.answer("✅ Реквизиты карты обновлены. Сообщение с ними лучше удалить из чата.")
-
-
-@admin.message(Command("setrate"))
-async def cmd_setrate(message: Message, command: CommandObject, cfg: Config, db: Database) -> None:
-    if not is_admin(cfg, message.from_user.id):
-        return
-    raw = (command.args or "").strip()
-    if raw in ("0", "off", "-"):
-        await db.set_setting("uah_rate", "")
-        await message.answer("✅ Курс выключен: клиенты видят сумму только в $.")
-        return
-    rate = parse_rate(raw)
-    if rate is None:
-        await message.answer("Использование: <code>/setrate 42.5</code> (гривен за $1), или <code>/setrate off</code>")
-        return
-    await db.set_setting("uah_rate", str(rate))
-    await message.answer(f"✅ Курс: 1 $ = {rate} ₴. Сумма к переводу округляется вверх до гривны.")
-
-
 @admin.message(Command("setsupport"))
 async def cmd_setsupport(message: Message, command: CommandObject, cfg: Config, db: Database) -> None:
     if not is_admin(cfg, message.from_user.id):
@@ -126,17 +98,14 @@ async def cmd_setsupport(message: Message, command: CommandObject, cfg: Config, 
 
 
 @admin.message(Command("settings"))
-async def cmd_settings(message: Message, cfg: Config, db: Database) -> None:
+async def cmd_settings(message: Message, cfg: Config, db: Database, cryptopay=None) -> None:
     if not is_admin(cfg, message.from_user.id):
         return
-    card = await db.get_setting("card_details")
-    masked = card[:4] + " **** " + card[-4:] if len(card) > 12 else card
     await message.answer(
         "⚙️ <b>Настройки</b>\n"
-        f"Карта: <code>{escape(masked)}</code>\n"
-        f"Курс ₴: {escape(await db.get_setting('uah_rate') or 'выключен')}\n"
+        f"Оплата: 🪙 крипта через @CryptoBot ({'подключена' if cryptopay else 'НЕ подключена'})\n"
         f"Поддержка: {escape(await db.get_setting('support_contact') or 'вопросы идут в группу')}\n\n"
-        "Команды: /setcard, /setrate, /setsupport, /active"
+        "Команды: /setsupport, /active"
     )
 
 

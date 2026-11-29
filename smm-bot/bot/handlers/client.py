@@ -8,17 +8,17 @@ from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message, ReplyParameters
+from aiogram.types import CallbackQuery, Message
 
 from ..config import Config
 from ..cryptopay import CryptoPay, CryptoPayError
 from ..db import CartLine, Database, OrderError
-from ..money import fmt_usd, parse_rate, usd_to_uah
+from ..money import fmt_usd
 from ..notify import post_team_card, refresh_team_card
 from ..texts import DEFAULT_LANG, LANGS, t
 from ..ui import (
     CartCb, FlowCb, LangCb, MenuCb, PayCb, PkgCb, SvcCb, cart_kb, cart_text, confirm_kb, home_kb,
-    lang_kb, menu_kb, packages_kb, payment_kb, services_kb, skip_kb, summary_text, url_kb,
+    lang_kb, menu_kb, packages_kb, retry_kb, services_kb, skip_kb, summary_text, url_kb,
 )
 from ..validators import clean_notes, normalize_post_url, normalize_username
 
@@ -34,7 +34,6 @@ class Flow(StatesGroup):
     username = State()
     link = State()
     notes = State()
-    proof = State()
 
 
 # ---------- helpers ----------
@@ -345,6 +344,30 @@ async def on_cancel(cb: CallbackQuery, state: FSMContext, db: Database) -> None:
     await cb.answer()
 
 
+async def send_crypto_invoice(message: Message, order, lang: str, db: Database,
+                              cryptopay: CryptoPay | None) -> bool:
+    """Create (or reuse) the Crypto Pay invoice for an order and send the pay button."""
+    oid = order["id"]
+    pay_url = order["crypto_pay_url"]
+    if not pay_url and cryptopay is not None:
+        try:
+            inv = await cryptopay.create_invoice(oid, order["total_cents"], f"Order #{oid}")
+            pay_url = inv.get("bot_invoice_url") or inv.get("pay_url")
+            await db.set_crypto_invoice(oid, inv["invoice_id"], pay_url)
+        except (CryptoPayError, OSError, KeyError) as e:
+            log.warning("Crypto invoice failed for order %s: %s", oid, e)
+            pay_url = None
+    if not pay_url:
+        await message.answer(t("crypto_unavailable", lang), reply_markup=retry_kb(oid, lang))
+        return False
+    await db.set_payment_method(oid, order["customer_id"], "crypto")
+    await message.answer(
+        t("crypto_invoice", lang, id=oid, amount=fmt_usd(order["total_cents"])),
+        reply_markup=url_kb(t("btn_open_invoice", lang), pay_url),
+    )
+    return True
+
+
 @router.callback_query(FlowCb.filter(F.action == "confirm"))
 async def on_confirm(cb: CallbackQuery, state: FSMContext, db: Database, bot: Bot, cfg: Config,
                      cryptopay: CryptoPay | None) -> None:
@@ -364,89 +387,21 @@ async def on_confirm(cb: CallbackQuery, state: FSMContext, db: Database, bot: Bo
         await cb.answer()
         return
     await reset_flow(state, lang)
-    order = await db.order(order_id)
     await cb.message.edit_reply_markup(reply_markup=None)
-    await cb.message.answer(
-        t("choose_payment", lang, id=order_id, total=fmt_usd(order["total_cents"])),
-        reply_markup=payment_kb(order_id, lang, crypto_enabled=cryptopay is not None),
-    )
-    await post_team_card(bot, cfg, db, order_id)
     await cb.answer()
+    await send_crypto_invoice(cb.message, await db.order(order_id), lang, db, cryptopay)
+    await post_team_card(bot, cfg, db, order_id)
 
 
 @router.callback_query(PayCb.filter())
-async def on_pay(cb: CallbackQuery, callback_data: PayCb, state: FSMContext, db: Database, bot: Bot,
-                 cfg: Config, cryptopay: CryptoPay | None) -> None:
+async def on_pay_retry(cb: CallbackQuery, callback_data: PayCb, state: FSMContext, db: Database, bot: Bot,
+                       cfg: Config, cryptopay: CryptoPay | None) -> None:
+    """'Try again' after an invoice could not be created."""
     lang = await get_lang(state, db, cb.from_user.id)
     order = await db.order(callback_data.order_id)
     if order is None or order["customer_id"] != cb.from_user.id or order["status"] != "awaiting_payment":
         await cb.answer(t("order_not_payable", lang), show_alert=True)
         return
-    oid = order["id"]
-
-    if callback_data.method == "crypto":
-        if cryptopay is None:
-            await cb.answer(t("crypto_unavailable", lang), show_alert=True)
-            return
-        pay_url = order["crypto_pay_url"]
-        if not pay_url:
-            try:
-                inv = await cryptopay.create_invoice(oid, order["total_cents"], f"Order #{oid}")
-            except (CryptoPayError, OSError) as e:
-                log.warning("Crypto invoice failed for order %s: %s", oid, e)
-                await cb.answer(t("crypto_unavailable", lang), show_alert=True)
-                return
-            pay_url = inv.get("bot_invoice_url") or inv.get("pay_url")
-            await db.set_crypto_invoice(oid, inv["invoice_id"], pay_url)
-        await db.set_payment_method(oid, cb.from_user.id, "crypto")
-        await state.set_state(None)
-        await cb.message.answer(
-            t("crypto_invoice", lang, amount=fmt_usd(order["total_cents"])),
-            reply_markup=url_kb(t("btn_open_invoice", lang), pay_url),
-        )
-    else:
-        await db.set_payment_method(oid, cb.from_user.id, "card")
-        card = (await db.get_setting("card_details")).strip() or "—"
-        amount = fmt_usd(order["total_cents"])
-        rate = parse_rate(await db.get_setting("uah_rate"))
-        if rate:
-            amount = f"{usd_to_uah(order['total_cents'], rate):,} ₴ ({amount})".replace(",", " ")
-        await state.set_state(Flow.proof)
-        await state.update_data(order_id=oid)
-        await cb.message.answer(t("card_instructions", lang, amount=amount, card=escape(card), id=oid))
-    await refresh_team_card(bot, cfg, db, oid)
     await cb.answer()
-
-
-@router.message(Flow.proof, F.photo | F.document)
-async def on_proof(message: Message, state: FSMContext, db: Database, bot: Bot, cfg: Config) -> None:
-    lang = await get_lang(state, db, message.from_user.id)
-    oid = (await state.get_data()).get("order_id")
-    order = await db.order(oid) if oid else None
-    if order is None or order["customer_id"] != message.from_user.id:
-        await state.set_state(None)
-        await message.answer(t("session_expired", lang))
-        return
-    updated = await db.transition(oid, ("awaiting_payment",), "payment_review", message.from_user.id, "card proof")
-    if updated is None:
-        await state.set_state(None)
-        await message.answer(t("order_not_payable", lang))
-        return
-    await state.set_state(None)
-    await refresh_team_card(bot, cfg, db, oid, "Клиент прислал подтверждение оплаты 👇")
-    order = await db.order(oid)
-    try:
-        await bot.copy_message(
-            cfg.team_chat_id, message.chat.id, message.message_id,
-            caption=f"🧾 Оплата по заказу #{oid}",
-            reply_parameters=ReplyParameters(message_id=order["team_message_id"], allow_sending_without_reply=True)
-            if order["team_message_id"] else None,
-        )
-    except Exception:
-        log.exception("Could not forward payment proof for order %s", oid)
-    await message.answer(t("proof_received", lang), reply_markup=home_kb(lang))
-
-
-@router.message(Flow.proof)
-async def on_proof_wrong(message: Message, state: FSMContext, db: Database) -> None:
-    await message.answer(t("need_proof", await get_lang(state, db, message.from_user.id)))
+    if await send_crypto_invoice(cb.message, order, lang, db, cryptopay):
+        await refresh_team_card(bot, cfg, db, order["id"])
