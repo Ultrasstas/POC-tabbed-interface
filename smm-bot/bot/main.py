@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import time
 from collections import defaultdict, deque
 
@@ -16,7 +17,7 @@ from .config import load_config
 from .cryptopay import CryptoPay
 from .db import Database
 from .handlers import client, team
-from .notify import notify_customer, refresh_team_card
+from .notify import load_team_chat_migration, notify_customer, refresh_team_card
 from .texts import t
 
 log = logging.getLogger("bot")
@@ -71,11 +72,12 @@ async def crypto_watcher(bot: Bot, cfg, db: Database, cryptopay: CryptoPay, ever
 
 
 async def run() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(stream=sys.stdout, level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("aiogram.event").setLevel(logging.WARNING)  # don't log message contents
     cfg = load_config()
     db = await Database.connect(cfg.database_url)
     await db.migrate()
+    await load_team_chat_migration(cfg, db)
 
     bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     cryptopay = CryptoPay(cfg.crypto_pay_token, cfg.crypto_pay_testnet) if cfg.crypto_pay_token else None

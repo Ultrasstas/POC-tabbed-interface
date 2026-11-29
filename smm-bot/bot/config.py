@@ -6,8 +6,8 @@ import os
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True)
-class Config:
+@dataclass
+class Config:  # team_chat_id can change at runtime if Telegram upgrades the group
     bot_token: str
     database_url: str
     team_chat_id: int

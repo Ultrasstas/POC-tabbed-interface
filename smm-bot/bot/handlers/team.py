@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from ..config import Config
 from ..db import ACTIVE_STATUSES, Database
 from ..money import fmt_usd, parse_rate
-from ..notify import notify_customer, refresh_team_card
+from ..notify import apply_team_chat_migration, notify_customer, refresh_team_card
 from ..ui import TEAM_STATUS, TeamCb
 
 log = logging.getLogger(__name__)
@@ -54,6 +54,26 @@ async def on_team_action(cb: CallbackQuery, callback_data: TeamCb, bot: Bot, cfg
     await refresh_team_card(bot, cfg, db, callback_data.order_id, f"{who} {label}")
     await notify_customer(bot, db, callback_data.order_id)
     await cb.answer("Готово")
+
+
+# ---------- group housekeeping ----------
+@router.message(F.migrate_to_chat_id)
+async def on_migrate_to(message: Message, cfg: Config, db: Database) -> None:
+    await apply_team_chat_migration(cfg, db, message.chat.id, message.migrate_to_chat_id)
+
+
+@router.message(F.migrate_from_chat_id)
+async def on_migrate_from(message: Message, cfg: Config, db: Database) -> None:
+    await apply_team_chat_migration(cfg, db, message.migrate_from_chat_id, message.chat.id)
+
+
+@router.message(Command("start", "menu"), F.chat.type.in_({"group", "supergroup"}))
+async def group_start(message: Message, bot: Bot) -> None:
+    me = await bot.me()
+    await message.answer(
+        f"👋 Это группа команды. Сюда приходят карточки заказов с кнопками статусов.\n"
+        f"Клиенты оформляют заказы в личке с ботом: @{me.username}"
+    )
 
 
 # ---------- utility ----------

@@ -19,9 +19,10 @@ Telegram-бот: клиент выбирает услуги и пакеты, б�
 ## Запуск на Railway
 
 1. New Project → Deploy from GitHub repo → этот репозиторий.
-2. Settings → **Root Directory**: `smm-bot`.
-3. Variables: заполнить переменные из `.env.example`.
-4. Deploy. Таблицы и каталог создадутся сами при первом запуске.
+2. Добавить базу: + New → Database → PostgreSQL.
+3. Settings → **Root Directory**: `smm-bot`.
+4. Variables: `DATABASE_URL=${{Postgres.DATABASE_URL}}` и остальные из `.env.example`.
+5. Deploy. Таблицы и каталог создадутся сами при первом запуске.
 
 ## Команды
 
@@ -35,8 +36,14 @@ Telegram-бот: клиент выбирает услуги и пакеты, б�
 
 ## Как поменять цены
 
-Supabase → Table Editor → схема `smm` → таблица `packages` → колонка `price_cents`
-(в центах: `4500` = $45.00). Чтобы скрыть пакет или услугу, поставьте `is_active = false`.
+Railway → проект `smm-boost-bot` → сервис **Postgres** → вкладка **Data** → таблица `smm.packages`
+→ колонка `price_cents` (в центах: `4500` = $45.00). Чтобы скрыть пакет, поставьте `is_active = false`
+(для услуги целиком: таблица `smm.services`). Изменения действуют сразу, перезапуск не нужен.
+
+## Как добавить сотрудника
+
+1. Сотрудник пишет боту `/id` и присылает число.
+2. Railway → сервис `bot` → Variables → `ADMIN_IDS`: числа через запятую, например `200247912,123456789`.
 
 ## Тесты
 

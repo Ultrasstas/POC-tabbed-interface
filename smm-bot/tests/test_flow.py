@@ -223,3 +223,30 @@ async def test_admin_commands(env):
     assert await db.get_setting("card_details") == "5375 0000 0000 1111 Mono"
     await send(dp, bot, ADMIN, "/setrate 40")
     assert await db.get_setting("uah_rate") == "40"
+
+
+async def test_team_chat_migration(env):
+    dp, bot, s, db = env
+    cfg = dp["cfg"]
+    new_id = -1009999
+    global _uid
+    _uid += 1
+    msg = Message(message_id=_uid, date=dt.datetime.now(), chat=Chat(id=TEAM_CHAT, type="group"),
+                  from_user=_u(ADMIN), migrate_to_chat_id=new_id)
+    await dp.feed_update(bot, Update(update_id=_uid, message=msg))
+    assert cfg.team_chat_id == new_id
+    assert await db.get_setting("team_chat_migration") == f"{TEAM_CHAT}:{new_id}"
+    # a fresh start with the old env value picks up the new chat
+    from bot.notify import load_team_chat_migration
+    cfg.team_chat_id = TEAM_CHAT
+    await load_team_chat_migration(cfg, db)
+    assert cfg.team_chat_id == new_id
+    cfg.team_chat_id = TEAM_CHAT
+
+
+async def test_start_in_group_gives_hint(env):
+    dp, bot, s, db = env
+    from aiogram.types import User as TgUser
+    bot._me = TgUser(id=BOT_ID, is_bot=True, first_name="Bot", username="Boost_ss_bot")
+    await send(dp, bot, ADMIN, "/start", chat_id=TEAM_CHAT)
+    assert "@Boost_ss_bot" in s.texts(TEAM_CHAT)[-1]
