@@ -250,3 +250,22 @@ async def test_start_in_group_gives_hint(env):
     bot._me = TgUser(id=BOT_ID, is_bot=True, first_name="Bot", username="Boost_ss_bot")
     await send(dp, bot, ADMIN, "/start", chat_id=TEAM_CHAT)
     assert "@Boost_ss_bot" in s.texts(TEAM_CHAT)[-1]
+
+
+async def test_new_command_opens_catalog(env):
+    dp, bot, s, db = env
+    await send(dp, bot, CUSTOMER, "/start")
+    await press(dp, bot, CUSTOMER, "lang:ru")
+    await send(dp, bot, CUSTOMER, "/new")
+    assert "Какую услугу" in s.texts()[-1]
+    assert "Подписчики" in buttons(s.last_markup())
+
+
+async def test_menu_setup():
+    from bot.main import MENU, setup_menu
+    session = FakeSession()
+    b = Bot("42:TEST", session=session)
+    await setup_menu(b)
+    names = [type(c).__name__ for c in session.calls]
+    assert names.count("SetMyCommands") == 5 and "DeleteMyCommands" in names
+    assert all(len(items) == 5 for items in MENU.values())

@@ -161,6 +161,18 @@ async def on_menu(cb: CallbackQuery, callback_data: MenuCb, state: FSMContext, d
     await cb.answer()
 
 
+@router.message(Command("new"))
+async def cmd_new(message: Message, state: FSMContext, db: Database) -> None:
+    u = message.from_user
+    lang = await db.upsert_customer(u.id, u.first_name, u.username)
+    if lang not in LANGS:
+        await message.answer(t("choose_lang", None), reply_markup=lang_kb())
+        return
+    await reset_flow(state, lang)
+    services = await db.services()
+    await message.answer(t("choose_service", lang), reply_markup=services_kb(services, lang, has_cart=False))
+
+
 @router.message(Command("orders"))
 async def cmd_orders(message: Message, state: FSMContext, db: Database) -> None:
     await show_my_orders(message, db, message.from_user.id, await get_lang(state, db, message.from_user.id))

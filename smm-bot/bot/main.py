@@ -11,7 +11,7 @@ from aiogram import BaseMiddleware, Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand, Message, TelegramObject
+from aiogram.types import BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeAllPrivateChats, Message, TelegramObject
 
 from .config import load_config
 from .cryptopay import CryptoPay
@@ -44,6 +44,30 @@ class Throttle(BaseMiddleware):
                 await event.answer(t("too_fast", None))
             return None
         return await handler(event, data)
+
+
+MENU = {
+    # language_code -> (command, description). Shown under the ☰ Menu button.
+    "ru": [("new", "🛒 Новый заказ"), ("orders", "📦 Мои заказы"), ("support", "💬 Поддержка"),
+           ("language", "🌐 Сменить язык"), ("start", "🏠 Главное меню")],
+    "uk": [("new", "🛒 Нове замовлення"), ("orders", "📦 Мої замовлення"), ("support", "💬 Підтримка"),
+           ("language", "🌐 Змінити мову"), ("start", "🏠 Головне меню")],
+    "en": [("new", "🛒 New order"), ("orders", "📦 My orders"), ("support", "💬 Support"),
+           ("language", "🌐 Change language"), ("start", "🏠 Main menu")],
+}
+
+
+async def setup_menu(bot: Bot) -> None:
+    private = BotCommandScopeAllPrivateChats()
+    for lang, items in MENU.items():
+        cmds = [BotCommand(command=c, description=d) for c, d in items]
+        await bot.set_my_commands(cmds, scope=private, language_code=lang)
+    # Default for any other app language: English.
+    await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in MENU["en"]], scope=private)
+    # Team group: only what is useful there.
+    await bot.set_my_commands([BotCommand(command="id", description="ID чата / Chat ID")],
+                              scope=BotCommandScopeAllGroupChats())
+    await bot.delete_my_commands()  # drop the old mixed-language default list
 
 
 async def crypto_watcher(bot: Bot, cfg, db: Database, cryptopay: CryptoPay, every: float = 20.0) -> None:
@@ -87,12 +111,7 @@ async def run() -> None:
     dp.callback_query.outer_middleware(Throttle(limit=20))
     dp.include_routers(client.router, team.router, team.admin, team.support)
 
-    await bot.set_my_commands([
-        BotCommand(command="start", description="Menu / Меню"),
-        BotCommand(command="orders", description="My orders / Мои заказы"),
-        BotCommand(command="support", description="Support / Поддержка"),
-        BotCommand(command="language", description="Language / Язык"),
-    ])
+    await setup_menu(bot)
 
     watcher = asyncio.create_task(crypto_watcher(bot, cfg, db, cryptopay)) if cryptopay else None
     if not cfg.admin_ids or not cfg.team_chat_id:
